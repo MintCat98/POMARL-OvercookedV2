@@ -113,6 +113,8 @@ def eval_pairing(
             return rollout
 
         rollouts = jax.vmap(_rollout_recipe)(possible_recipes)
+        # Visibility depends on the static layout only, not on the recipe.
+        fov_table = OvercookedV2(layout=layout, **env_kwargs).fov_table
         annotations = [
             "recipe-" + get_recipe_identifier(r) for r in layout.possible_recipes
         ]
@@ -126,14 +128,15 @@ def eval_pairing(
         keys = jax.random.split(key, num_seeds)
         rollouts = jax.vmap(_rollout_seed)(keys)
         annotations = [f"seed-{i}" for i in range(num_seeds)]
+        fov_table = env.fov_table
 
     if no_viz:
         frame_seqs = [None] * len(annotations)
     else:
         agent_view_size = env_kwargs.get("agent_view_size", None)
         viz = OvercookedV2Visualizer()
-        frame_seqs = jax.vmap(viz.render_sequence, in_axes=(0, None))(
-            rollouts.state_seq, agent_view_size
+        frame_seqs = jax.vmap(viz.render_sequence, in_axes=(0, None, None))(
+            rollouts.state_seq, agent_view_size, fov_table
         )
 
     return {

@@ -81,19 +81,25 @@ class OvercookedV2Visualizer:
         self._lazy_init_window()
         self.window.show(block=block)
 
-    def render(self, state, agent_view_size=None):
-        """Method for rendering the state in a window. Esp. useful for interactive mode."""
+    def render(self, state, agent_view_size=None, fov_table=None):
+        """Method for rendering the state in a window. Esp. useful for interactive mode.
+
+        fov_table is the env's fov_table. If given, the cells the agents see are
+        highlighted instead of the square agent_view_size box.
+        """
         self._lazy_init_window()
 
-        img = self._render_state(state, agent_view_size)
+        img = self._render_state(state, agent_view_size, fov_table)
 
         self.window.show_img(img)
 
-    def animate(self, state_seq, filename="animation.gif", agent_view_size=None):
+    def animate(
+        self, state_seq, filename="animation.gif", agent_view_size=None, fov_table=None
+    ):
         """Animate a gif give a state sequence and save if to file."""
 
-        frame_seq = jax.vmap(self._render_state, in_axes=(0, None))(
-            state_seq, agent_view_size
+        frame_seq = jax.vmap(self._render_state, in_axes=(0, None, None))(
+            state_seq, agent_view_size, fov_table
         )
         # print("frame_seq", frame_seq)
         # print("frame_seq.shape", frame_seq.shape)
@@ -101,9 +107,9 @@ class OvercookedV2Visualizer:
 
         imageio.mimsave(filename, frame_seq, "GIF", duration=0.5)
 
-    def render_sequence(self, state_seq, agent_view_size=None):
-        frame_seq = jax.vmap(self._render_state, in_axes=(0, None))(
-            state_seq, agent_view_size
+    def render_sequence(self, state_seq, agent_view_size=None, fov_table=None):
+        frame_seq = jax.vmap(self._render_state, in_axes=(0, None, None))(
+            state_seq, agent_view_size, fov_table
         )
         return frame_seq
 
@@ -118,7 +124,7 @@ class OvercookedV2Visualizer:
         return direction, idx
 
     @partial(jax.jit, static_argnums=(0, 2))
-    def _render_state(self, state, agent_view_size=None):
+    def _render_state(self, state, agent_view_size=None, fov_table=None):
         """
         Render the state
         """
@@ -162,7 +168,11 @@ class OvercookedV2Visualizer:
         grid = grid.at[:, :, 1].set(new_ingredients_layer)
 
         highlight_mask = jnp.zeros(grid.shape[:2], dtype=bool)
-        if agent_view_size:
+        if fov_table is not None:
+            # Union of what the agents see from their positions and headings.
+            visible = fov_table[agents.pos.y, agents.pos.x, agents.dir]
+            highlight_mask = jnp.any(visible, axis=0)
+        elif agent_view_size:
             for x, y in zip(agents.pos.x, agents.pos.y):
                 x_low, x_high, y_low, y_high = compute_view_box(
                     x, y, agent_view_size, grid.shape[0], grid.shape[1]

@@ -22,6 +22,10 @@ from jaxmarl.environments.overcooked_v2.common import (
     Position,
     Agent,
 )
+from jaxmarl.environments.overcooked_v2.fov import (
+    compute_fov_table,
+    normalize_fov_distance,
+)
 from jaxmarl.environments.overcooked_v2.layouts import overcooked_v2_layouts, Layout
 from jaxmarl.environments.overcooked_v2.settings import (
     DELIVERY_REWARD,
@@ -43,6 +47,11 @@ from jaxmarl.environments.overcooked_v2.utils import (
 class ObservationType(str, Enum):
     DEFAULT = "default"
     FEATURIZED = "featurized"
+
+
+class FovType(str, Enum):
+    # Forward cone that widens by one cell per side with every step of depth.
+    CONE = "cone"
 
 
 @chex.dataclass
@@ -86,6 +95,8 @@ class OvercookedV2(MultiAgentEnv):
         initial_state_buffer: Optional[State] = None,
         force_path_planning: bool = False,
         fix_obs_channels: bool = False,
+        fov: Optional[Union[FovType, str]] = None,
+        fov_distance: Optional[Union[int, float, str]] = None,
     ):
         """
         Initializes the OvercookedV2 environment.
@@ -105,6 +116,8 @@ class OvercookedV2(MultiAgentEnv):
             initial_state_buffer (State): Initial state buffer to be used to reset the environment. On each reset, a state from this buffer will be used.
             force_path_planning (bool): Whether to force path planning in the environment. Used to access featurized obs manually.
             fix_obs_channels (bool): Whether the default observation declares every channel it produces. If false, the original channel count is kept, which drops the last channels on layouts with more than one ingredient.
+            fov (Optional[FovType]): Heading-dependent field of view, None for the behavior selected by agent_view_size. With "cone" an agent sees its own cell and a forward cone whose rows are 3, 5, 7, ... cells wide, cut off behind opaque walls. The observation keeps the full grid, zeroes the cells out of sight and appends a visibility channel.
+            fov_distance (Optional[int]): Forward depth of the field of view in cells. None, inf or "inf" lets it reach the end of the grid.
         """
 
         if isinstance(layout, str):
@@ -147,15 +160,42 @@ class OvercookedV2(MultiAgentEnv):
         self.has_opaque_wall = bool(
             np.any(layout.static_objects == StaticObject.OPAQUE_WALL)
         )
-        uses_default_obs = ObservationType.DEFAULT in (
+        obs_types = (
             observation_type
             if isinstance(observation_type, list)
             else [observation_type]
         )
-        if self.has_opaque_wall and uses_default_obs and not fix_obs_channels:
+        uses_default_obs = ObservationType.DEFAULT in obs_types
+
+        self.fov = None if fov is None else FovType(fov)
+        self.fov_distance = None
+        self.fov_table = None
+        if self.fov is None:
+            if fov_distance is not None:
+                raise ValueError("fov_distance needs a fov, such as fov='cone'")
+        else:
+            if agent_view_size is not None:
+                raise ValueError("fov and agent_view_size cannot be combined")
+            if any(obs_type != ObservationType.DEFAULT for obs_type in obs_types):
+                raise ValueError("fov needs the default observation type for all agents")
+            self.fov_distance = normalize_fov_distance(
+                fov_distance, layout.height, layout.width
+            )
+            # Shape (height, width, 4, height, width): source y, source x, direction,
+            # target y, target x.
+            self.fov_table = jnp.asarray(
+                compute_fov_table(layout.static_objects, self.fov_distance)
+            )
+
+        # The fov observation always declares its real channel count.
+        if (
+            self.has_opaque_wall
+            and uses_default_obs
+            and not (fix_obs_channels or self.fov is not None)
+        ):
             raise ValueError(
-                "A layout with opaque walls needs fix_obs_channels=True, because the "
-                "original channel count would cut off the added wall channel"
+                "A layout with opaque walls needs fix_obs_channels=True or a fov, because "
+                "the original channel count would cut off the added wall channel"
             )
 
         self.obs_shape = self._get_obs_shape()
@@ -546,7 +586,10 @@ class OvercookedV2(MultiAgentEnv):
         def _get_obs_shape_single(obs_type):
             match obs_type:
                 case ObservationType.DEFAULT:
-                    if self.fix_obs_channels:
+                    if self.fov is not None:
+                        # One more channel marks the cells in sight.
+                        num_layers = self._num_default_obs_layers() + 1
+                    elif self.fix_obs_channels:
                         num_layers = self._num_default_obs_layers()
                     else:
                         # Original formula, kept so that results obtained with it stay
@@ -627,7 +670,25 @@ class OvercookedV2(MultiAgentEnv):
         if self.agent_view_size is not None:
             all_obs = jax.vmap(_mask_obs)(all_obs, state.agents)
 
+        if self.fov is not None:
+            # Keep the full grid in absolute coordinates, blank every channel of the
+            # cells out of sight and say which cells are in sight, so that an unseen
+            # cell cannot be mistaken for empty floor.
+            visible = self.get_fov_mask(state)[..., None]
+            all_obs = jnp.where(visible, all_obs, 0)
+            all_obs = jnp.concatenate(
+                [all_obs, visible.astype(all_obs.dtype)], axis=-1
+            )
+
         return {f"agent_{i}": obs for i, obs in enumerate(all_obs)}
+
+    def get_fov_mask(self, state: State) -> chex.Array:
+        """Cells each agent sees, as a boolean array of shape (num_agents, height, width)."""
+        if self.fov_table is None:
+            raise ValueError("The environment was created without a fov")
+
+        agents = state.agents
+        return self.fov_table[agents.pos.y, agents.pos.x, agents.dir]
 
     def get_obs_default(self, state: State) -> Dict[str, chex.Array]:
 

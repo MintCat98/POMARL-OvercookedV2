@@ -87,7 +87,11 @@ class InteractiveOvercookedV2:
         self._step(action)
 
     def _redraw(self):
-        self.viz.render(self.state, agent_view_size=self.env.agent_view_size)
+        self.viz.render(
+            self.state,
+            agent_view_size=self.env.agent_view_size,
+            fov_table=self.env.fov_table,
+        )
 
     def _reset(self):
         self.key, subkey = jax.random.split(self.key)
