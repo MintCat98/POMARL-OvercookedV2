@@ -1,0 +1,12 @@
+"ENV_NAME": "overcooked_v2"
+"ENV_KWARGS":
+  "layout": "grounded_coord_simple"
+  # Forward cone of sight that follows the heading, instead of the square agent_view_size window.
+  "fov": "cone"
+  # Forward depth in cells, null for sight that reaches the end of the grid.
+  "fov_distance": null
+  # Turn on the spot without moving. Set to False to compare against the cone alone.
+  "turn_actions": True
+  "negative_rewards": True
+  "random_agent_positions": True
+  "sample_recipe_on_delivery": True

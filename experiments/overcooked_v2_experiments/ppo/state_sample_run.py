@@ -23,6 +23,7 @@ from overcooked_v2_experiments.ppo.policy import (
 from overcooked_v2_experiments.ppo.utils.store import store_checkpoint
 from overcooked_v2_experiments.ppo.utils.utils import (
     combine_first_two_tree_dim,
+    fov_tag,
     get_num_devices,
     get_run_base_dir,
 )
@@ -57,8 +58,7 @@ def state_sample_run(config):
 
     model_name = config["model"]["TYPE"]
     layout_name = config["env"]["ENV_KWARGS"]["layout"]
-    agent_view_size = config["env"]["ENV_KWARGS"].get("agent_view_size", None)
-    avs_str = f"avs-{agent_view_size}" if agent_view_size is not None else "avs-full"
+    avs_str = fov_tag(config["env"]["ENV_KWARGS"])
     run_name = f"ippo_{model_name}_ov2_{layout_name}_{avs_str}"
 
     num_runs = num_seeds

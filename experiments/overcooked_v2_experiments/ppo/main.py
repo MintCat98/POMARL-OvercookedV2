@@ -12,7 +12,7 @@ from overcooked_v2_experiments.ppo.utils.store import load_all_checkpoints, stor
 from overcooked_v2_experiments.ppo.state_sample_run import state_sample_run
 from overcooked_v2_experiments.ppo.run import single_run
 from overcooked_v2_experiments.ppo.tune import tune
-from overcooked_v2_experiments.ppo.utils.utils import get_run_base_dir
+from overcooked_v2_experiments.ppo.utils.utils import fov_tag, get_run_base_dir
 from overcooked_v2_experiments.ppo.utils.visualize_ppo import visualize_ppo_policy
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -27,8 +27,7 @@ def single_run_with_viz(config):
     num_checkpoints = config["NUM_CHECKPOINTS"]
     model_name = config["model"]["TYPE"]
     layout_name = config["env"]["ENV_KWARGS"]["layout"]
-    agent_view_size = config["env"]["ENV_KWARGS"].get("agent_view_size", None)
-    avs_str = f"avs-{agent_view_size}" if agent_view_size is not None else "avs-full"
+    avs_str = fov_tag(config["env"]["ENV_KWARGS"])
     run_name = f"ippo_{model_name}_ov2_{layout_name}_{avs_str}"
     if "FCP" in config:
         population_dir = Path(config["FCP"])

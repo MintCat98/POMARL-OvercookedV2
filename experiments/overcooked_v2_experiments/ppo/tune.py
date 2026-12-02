@@ -4,6 +4,7 @@ import wandb
 from omegaconf import OmegaConf
 
 from overcooked_v2_experiments.ppo.run import single_run
+from overcooked_v2_experiments.ppo.utils.utils import fov_tag
 
 
 def tune(default_config):
@@ -32,9 +33,7 @@ def tune(default_config):
 
         out = single_run(config)
 
-    avs_str = "avs-full"
-    if "agent_view_size" in default_config["env"]["ENV_KWARGS"]:
-        avs_str = f"avs-{default_config['env']['ENV_KWARGS']['agent_view_size']}"
+    avs_str = fov_tag(default_config["env"]["ENV_KWARGS"])
 
     name = f"ppo_overcooked_{default_config['model']['TYPE']}_{default_config['env']['ENV_KWARGS']['layout']}_{avs_str}"
 

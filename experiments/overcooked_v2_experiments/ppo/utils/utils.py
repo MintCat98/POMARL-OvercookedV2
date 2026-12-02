@@ -5,10 +5,35 @@ import jax
 import jax.numpy as jnp
 
 
+def fov_tag(env_kwargs) -> str:
+    """Short label of the observation and action setup, for run and directory names.
+
+    Gives "avs-2" or "avs-full" for the square view, "cone-inf" or "cone-3" for a fov
+    with unlimited or limited depth, and appends "-turn" when turn actions are on.
+    """
+    fov = env_kwargs.get("fov", None)
+    if fov is not None:
+        distance = env_kwargs.get("fov_distance", None)
+        unlimited = distance is None or str(distance).strip().lower() in (
+            "inf",
+            "infinity",
+            ".inf",
+        )
+        depth = "inf" if unlimited else int(distance)
+        tag = f"{getattr(fov, 'value', fov)}-{depth}"
+    else:
+        agent_view_size = env_kwargs.get("agent_view_size", None)
+        tag = f"avs-{agent_view_size}" if agent_view_size is not None else "avs-full"
+
+    if env_kwargs.get("turn_actions", False):
+        tag += "-turn"
+
+    return tag
+
+
 def get_run_base_dir(run_id: str, config) -> str:
     optional_prefix = config.get("OPTIONAL_PREFIX", "")
 
-    agent_view_size = config["env"]["ENV_KWARGS"].get("agent_view_size", None)
     layout_name = config["env"]["ENV_KWARGS"]["layout"]
 
     results_dir = "runs"
@@ -17,7 +42,7 @@ def get_run_base_dir(run_id: str, config) -> str:
 
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    avs_str = f"avs-{agent_view_size}" if agent_view_size is not None else "avs-full"
+    avs_str = fov_tag(config["env"]["ENV_KWARGS"])
 
     if "FCP" in config:
         dir = Path(config["FCP"])
