@@ -85,6 +85,7 @@ class OvercookedV2(MultiAgentEnv):
         op_ingredient_permutations: List[int] = None,
         initial_state_buffer: Optional[State] = None,
         force_path_planning: bool = False,
+        fix_obs_channels: bool = False,
     ):
         """
         Initializes the OvercookedV2 environment.
@@ -103,6 +104,7 @@ class OvercookedV2(MultiAgentEnv):
             op_ingredient_permutations (list): List of ingredient indices to permute in the observation (Fixed per agent in one episode).
             initial_state_buffer (State): Initial state buffer to be used to reset the environment. On each reset, a state from this buffer will be used.
             force_path_planning (bool): Whether to force path planning in the environment. Used to access featurized obs manually.
+            fix_obs_channels (bool): Whether the default observation declares every channel it produces. If false, the original channel count is kept, which drops the last channels on layouts with more than one ingredient.
         """
 
         if isinstance(layout, str):
@@ -138,6 +140,7 @@ class OvercookedV2(MultiAgentEnv):
 
         self.agent_view_size = agent_view_size
         self.indicate_successful_delivery = indicate_successful_delivery
+        self.fix_obs_channels = fix_obs_channels
         self.obs_shape = self._get_obs_shape()
 
         self.max_steps = max_steps
@@ -497,6 +500,22 @@ class OvercookedV2(MultiAgentEnv):
             grid=new_grid,
         )
 
+    def _num_default_obs_layers(self) -> int:
+        """Number of channels that get_obs_default produces."""
+        num_ingredients = self.layout.num_ingredients
+
+        # Position, one-hot direction and inventory (plate, cooked, one count per ingredient),
+        # once for the observing agent and once for the sum of the other agents.
+        agent_layers = 2 * (1 + 4 + 2 + num_ingredients)
+        # Six fixed object types and one ingredient pile per ingredient.
+        static_layers = 6 + num_ingredients
+        # Items lying on the grid and the recipe, each encoded like an inventory.
+        item_layers = 2 * (2 + num_ingredients)
+        # Pot timer and the optional delivery indicator.
+        extra_layers = 1 + int(self.indicate_successful_delivery)
+
+        return agent_layers + static_layers + item_layers + extra_layers
+
     def _get_obs_shape(self) -> Tuple[int]:
         if self.agent_view_size:
             view_size = self.agent_view_size * 2 + 1
@@ -509,11 +528,19 @@ class OvercookedV2(MultiAgentEnv):
         def _get_obs_shape_single(obs_type):
             match obs_type:
                 case ObservationType.DEFAULT:
-                    num_ingredients = self.layout.num_ingredients
-                    num_layers = 18 + 4 * (num_ingredients + 2)
+                    if self.fix_obs_channels:
+                        num_layers = self._num_default_obs_layers()
+                    else:
+                        # Original formula, kept so that results obtained with it stay
+                        # reproducible. It undercounts by num_ingredients - 1, so with
+                        # agent_view_size the trailing channels (the pot timer among
+                        # them) are sliced off, and without it the observation has more
+                        # channels than the observation space declares.
+                        num_ingredients = self.layout.num_ingredients
+                        num_layers = 18 + 4 * (num_ingredients + 2)
 
-                    if self.indicate_successful_delivery:
-                        num_layers += 1
+                        if self.indicate_successful_delivery:
+                            num_layers += 1
 
                     return (view_height, view_width, num_layers)
                 case ObservationType.FEATURIZED:
