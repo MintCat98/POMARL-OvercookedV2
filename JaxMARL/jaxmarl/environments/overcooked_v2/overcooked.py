@@ -141,6 +141,23 @@ class OvercookedV2(MultiAgentEnv):
         self.agent_view_size = agent_view_size
         self.indicate_successful_delivery = indicate_successful_delivery
         self.fix_obs_channels = fix_obs_channels
+
+        # Opaque walls get their own observation channel, which is added only for
+        # layouts that contain one so that every other layout keeps its observation.
+        self.has_opaque_wall = bool(
+            np.any(layout.static_objects == StaticObject.OPAQUE_WALL)
+        )
+        uses_default_obs = ObservationType.DEFAULT in (
+            observation_type
+            if isinstance(observation_type, list)
+            else [observation_type]
+        )
+        if self.has_opaque_wall and uses_default_obs and not fix_obs_channels:
+            raise ValueError(
+                "A layout with opaque walls needs fix_obs_channels=True, because the "
+                "original channel count would cut off the added wall channel"
+            )
+
         self.obs_shape = self._get_obs_shape()
 
         self.max_steps = max_steps
@@ -507,8 +524,9 @@ class OvercookedV2(MultiAgentEnv):
         # Position, one-hot direction and inventory (plate, cooked, one count per ingredient),
         # once for the observing agent and once for the sum of the other agents.
         agent_layers = 2 * (1 + 4 + 2 + num_ingredients)
-        # Six fixed object types and one ingredient pile per ingredient.
-        static_layers = 6 + num_ingredients
+        # Six fixed object types, the opaque wall on layouts that have one, and one
+        # ingredient pile per ingredient.
+        static_layers = 6 + int(self.has_opaque_wall) + num_ingredients
         # Items lying on the grid and the recipe, each encoded like an inventory.
         item_layers = 2 * (2 + num_ingredients)
         # Pot timer and the optional delivery indicator.
@@ -621,16 +639,17 @@ class OvercookedV2(MultiAgentEnv):
         ingredients = state.grid[:, :, 1]
         extra_info = state.grid[:, :, 2]
 
-        static_encoding = jnp.array(
-            [
-                StaticObject.WALL,
-                StaticObject.GOAL,
-                StaticObject.POT,
-                StaticObject.RECIPE_INDICATOR,
-                StaticObject.BUTTON_RECIPE_INDICATOR,
-                StaticObject.PLATE_PILE,
-            ]
-        )
+        static_encoding = [
+            StaticObject.WALL,
+            StaticObject.GOAL,
+            StaticObject.POT,
+            StaticObject.RECIPE_INDICATOR,
+            StaticObject.BUTTON_RECIPE_INDICATOR,
+            StaticObject.PLATE_PILE,
+        ]
+        if self.has_opaque_wall:
+            static_encoding.append(StaticObject.OPAQUE_WALL)
+        static_encoding = jnp.array(static_encoding)
         static_layers = static_objects[..., None] == static_encoding
         # print("static_layers: ", static_layers.shape)
 

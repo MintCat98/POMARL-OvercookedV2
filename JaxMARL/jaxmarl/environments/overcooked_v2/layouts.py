@@ -240,7 +240,8 @@ class Layout:
     @staticmethod
     def from_string(grid, possible_recipes=None, swap_agents=False):
         """Assumes `grid` is string representation of the layout, with 1 line per row, and the following symbols:
-        W: wall
+        W: wall, which is also a counter that items can be placed on
+        #: opaque wall, which cannot hold items and blocks sight
         A: agent
         X: goal
         B: plate (bowl) pile
@@ -276,6 +277,7 @@ class Layout:
         char_to_static_item = {
             " ": StaticObject.EMPTY,
             "W": StaticObject.WALL,
+            "#": StaticObject.OPAQUE_WALL,
             "X": StaticObject.GOAL,
             "B": StaticObject.PLATE_PILE,
             "P": StaticObject.POT,

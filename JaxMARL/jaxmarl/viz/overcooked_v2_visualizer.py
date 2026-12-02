@@ -21,6 +21,7 @@ COLORS = {
     "purple": jnp.array([160, 32, 240], dtype=jnp.uint8),
     "yellow": jnp.array([255, 255, 0], dtype=jnp.uint8),
     "grey": jnp.array([100, 100, 100], dtype=jnp.uint8),
+    "dark_grey": jnp.array([45, 45, 45], dtype=jnp.uint8),
     "white": jnp.array([255, 255, 255], dtype=jnp.uint8),
     "black": jnp.array([25, 25, 25], dtype=jnp.uint8),
     "orange": jnp.array([230, 180, 0], dtype=jnp.uint8),
@@ -247,6 +248,12 @@ class OvercookedV2Visualizer:
 
             return img
 
+        def _render_opaque_wall(cell, img):
+            # Darker than a counter and never holds an item.
+            return rendering.fill_coords(
+                img, rendering.point_in_rect(0, 1, 0, 1), COLORS["dark_grey"]
+            )
+
         def _render_agent(cell, img):
             tri_fn = rendering.point_in_triangle(
                 (0.12, 0.19),
@@ -374,6 +381,7 @@ class OvercookedV2Visualizer:
             StaticObject.POT: _render_pot,
             StaticObject.RECIPE_INDICATOR: _render_recipe_indicator,
             StaticObject.BUTTON_RECIPE_INDICATOR: _render_button_recipe_indicator,
+            StaticObject.OPAQUE_WALL: _render_opaque_wall,
             StaticObject.PLATE_PILE: _render_plate_pile,
         }
 

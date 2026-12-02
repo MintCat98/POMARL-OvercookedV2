@@ -21,6 +21,11 @@ class StaticObject(IntEnum):
     RECIPE_INDICATOR = 6
     BUTTON_RECIPE_INDICATOR = 7
 
+    # A wall that, unlike WALL (which doubles as a counter), cannot hold items and blocks sight.
+    # Movement only enters EMPTY cells and every interaction tests for a specific object,
+    # so this value needs no handling in the step logic.
+    OPAQUE_WALL = 8
+
     PLATE_PILE = 9
     INGREDIENT_PILE_BASE = 10
 
