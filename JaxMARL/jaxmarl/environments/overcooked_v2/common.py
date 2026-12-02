@@ -232,3 +232,36 @@ ACTION_TO_DIRECTION = (
     .at[Actions.up]
     .set(Direction.UP)
 )
+
+
+class TurnActions(IntEnum):
+    # Optional actions that turn an agent on the spot, since a move action also
+    # steps forward whenever the cell ahead is free. They continue the numbering of
+    # Actions, which stays as it is so that len(Actions) keeps describing the
+    # original action space.
+    turn_right = 6
+    turn_down = 7
+    turn_left = 8
+    turn_up = 9
+
+
+TURN_ACTION_BASE = len(Actions)
+
+
+def get_num_actions(turn_actions: bool = False) -> int:
+    """Size of the action space with or without the turn actions."""
+    return len(Actions) + (len(TurnActions) if turn_actions else 0)
+
+
+# Heading that each action of the extended action set gives the agent, -1 for none.
+EXTENDED_ACTION_TO_DIRECTION = (
+    jnp.concatenate([ACTION_TO_DIRECTION, jnp.full((len(TurnActions),), -1)])
+    .at[TurnActions.turn_right]
+    .set(Direction.RIGHT)
+    .at[TurnActions.turn_down]
+    .set(Direction.DOWN)
+    .at[TurnActions.turn_left]
+    .set(Direction.LEFT)
+    .at[TurnActions.turn_up]
+    .set(Direction.UP)
+)

@@ -13,9 +13,11 @@ import chex
 from flax import struct
 from flax.core.frozen_dict import FrozenDict
 from jaxmarl.environments.overcooked_v2.common import (
-    ACTION_TO_DIRECTION,
+    EXTENDED_ACTION_TO_DIRECTION,
     MAX_INGREDIENTS,
+    TURN_ACTION_BASE,
     Actions,
+    TurnActions,
     StaticObject,
     DynamicObject,
     Direction,
@@ -97,6 +99,7 @@ class OvercookedV2(MultiAgentEnv):
         fix_obs_channels: bool = False,
         fov: Optional[Union[FovType, str]] = None,
         fov_distance: Optional[Union[int, float, str]] = None,
+        turn_actions: bool = False,
     ):
         """
         Initializes the OvercookedV2 environment.
@@ -118,6 +121,7 @@ class OvercookedV2(MultiAgentEnv):
             fix_obs_channels (bool): Whether the default observation declares every channel it produces. If false, the original channel count is kept, which drops the last channels on layouts with more than one ingredient.
             fov (Optional[FovType]): Heading-dependent field of view, None for the behavior selected by agent_view_size. With "cone" an agent sees its own cell and a forward cone whose rows are 3, 5, 7, ... cells wide, cut off behind opaque walls. The observation keeps the full grid, zeroes the cells out of sight and appends a visibility channel.
             fov_distance (Optional[int]): Forward depth of the field of view in cells. None, inf or "inf" lets it reach the end of the grid.
+            turn_actions (bool): Whether to append the four TurnActions, which change the heading without moving, to the action space.
         """
 
         if isinstance(layout, str):
@@ -141,7 +145,10 @@ class OvercookedV2(MultiAgentEnv):
         self.initial_state_buffer = initial_state_buffer
 
         self.agents = [f"agent_{i}" for i in range(num_agents)]
-        self.action_set = jnp.array(list(Actions))
+        self.turn_actions = turn_actions
+        self.action_set = jnp.array(
+            list(Actions) + (list(TurnActions) if turn_actions else [])
+        )
 
         if isinstance(observation_type, list):
             if len(observation_type) != num_agents:
@@ -1122,14 +1129,18 @@ class OvercookedV2(MultiAgentEnv):
         # 2. resolve collisions
         # 3. prevent swapping
         def _move_wrapper(agent, action):
-            direction = ACTION_TO_DIRECTION[action]
+            direction = EXTENDED_ACTION_TO_DIRECTION[action]
+            # A turn action only changes the heading.
+            is_turn = action >= TURN_ACTION_BASE
 
             def _move(agent, dir):
                 pos = agent.pos
                 new_pos = pos.move_in_bounds(dir, self.width, self.height)
 
                 new_pos = tree_select(
-                    grid[new_pos.y, new_pos.x, 0] == StaticObject.EMPTY, new_pos, pos
+                    (grid[new_pos.y, new_pos.x, 0] == StaticObject.EMPTY) & ~is_turn,
+                    new_pos,
+                    pos,
                 )
 
                 return agent.replace(pos=new_pos, dir=direction)

@@ -2,7 +2,7 @@ import argparse
 from typing import List
 import jax
 import jax.numpy as jnp
-from jaxmarl.environments.overcooked_v2.common import Actions
+from jaxmarl.environments.overcooked_v2.common import Actions, TurnActions
 from jaxmarl.environments.overcooked_v2.overcooked import OvercookedV2
 from jaxmarl.environments.overcooked_v2.layouts import overcooked_v2_layouts as layouts
 from jaxmarl.viz.overcooked_v2_visualizer import OvercookedV2Visualizer
@@ -70,6 +70,14 @@ class InteractiveOvercookedV2:
             " ": Actions.interact,
             "tab": Actions.stay,
         }
+        if self.env.turn_actions:
+            # Turn on the spot with the WASD keys.
+            ACTION_MAPPING |= {
+                "a": TurnActions.turn_left,
+                "d": TurnActions.turn_right,
+                "w": TurnActions.turn_up,
+                "s": TurnActions.turn_down,
+            }
 
         match event.key:
             case "escape":

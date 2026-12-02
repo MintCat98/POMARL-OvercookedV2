@@ -1,7 +1,7 @@
 from .abstract import ActorCriticBase
 from .rnn import ScannedRNN, ActorCriticRNN
 from .cnn import ActorCriticCNN
-from jaxmarl.environments.overcooked_v2.common import Actions
+from jaxmarl.environments.overcooked_v2.common import get_num_actions
 
 
 def get_actor_critic(config) -> ActorCriticBase:
@@ -15,9 +15,11 @@ def get_actor_critic(config) -> ActorCriticBase:
         case _:
             raise NotImplementedError("Only RNN and CNN models are supported.")
 
+    # The action space grows when the env is created with turn_actions.
+    env_kwargs = config.get("env", {}).get("ENV_KWARGS", {})
+
     return actor_critic(
-        # env.action_space(env.agents[0]).n,
-        len(Actions),
+        get_num_actions(env_kwargs.get("turn_actions", False)),
         config=model_config,
     )
 
