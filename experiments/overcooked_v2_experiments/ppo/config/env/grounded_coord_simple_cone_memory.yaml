@@ -8,6 +8,10 @@
   "memory": "last_seen"
   # Steps after which unseen information is forgotten, null for never and 0 for no memory.
   "memory_horizon": null
+  # Let a remembered pot timer run down out of sight, since cooking takes a known time.
+  "memory_countdown": True
+  # Show the action a visible partner took in the previous step.
+  "observe_partner_action": True
   "negative_rewards": True
   "random_agent_positions": True
   "sample_recipe_on_delivery": True

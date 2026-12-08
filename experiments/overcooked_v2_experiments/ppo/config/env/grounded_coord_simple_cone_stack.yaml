@@ -8,6 +8,8 @@
   "memory": "frame_stack"
   # Number of earlier steps in the stack, which has to be finite.
   "memory_horizon": 4
+  # Show the action a visible partner took in the previous step.
+  "observe_partner_action": True
   "negative_rewards": True
   "random_agent_positions": True
   "sample_recipe_on_delivery": True

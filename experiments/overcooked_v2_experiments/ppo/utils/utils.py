@@ -10,7 +10,8 @@ def fov_tag(env_kwargs) -> str:
 
     Gives "avs-2" or "avs-full" for the square view, "cone-inf" or "cone-3" for a fov
     with unlimited or limited depth, and appends "-turn" when turn actions are on,
-    "-mem-inf" or "-mem-10" for last-seen memory and "-stack-4" for a frame stack.
+    "-mem-inf" or "-mem-10" for last-seen memory, "-stack-4" for a frame stack, "-cd"
+    for the timer countdown and "-act" when the partner's action is observed.
     """
 
     def _is_unlimited(value) -> bool:
@@ -34,6 +35,11 @@ def fov_tag(env_kwargs) -> str:
         steps = "inf" if _is_unlimited(horizon) else int(horizon)
         kind = "stack" if getattr(memory, "value", memory) == "frame_stack" else "mem"
         tag += f"-{kind}-{steps}"
+
+    if env_kwargs.get("memory_countdown", False):
+        tag += "-cd"
+    if env_kwargs.get("observe_partner_action", False):
+        tag += "-act"
 
     return tag
 
