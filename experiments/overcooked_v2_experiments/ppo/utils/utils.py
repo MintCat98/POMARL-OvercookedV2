@@ -9,17 +9,17 @@ def fov_tag(env_kwargs) -> str:
     """Short label of the observation and action setup, for run and directory names.
 
     Gives "avs-2" or "avs-full" for the square view, "cone-inf" or "cone-3" for a fov
-    with unlimited or limited depth, and appends "-turn" when turn actions are on.
+    with unlimited or limited depth, and appends "-turn" when turn actions are on,
+    "-mem-inf" or "-mem-10" for last-seen memory and "-stack-4" for a frame stack.
     """
+
+    def _is_unlimited(value) -> bool:
+        return value is None or str(value).strip().lower() in ("inf", "infinity", ".inf")
+
     fov = env_kwargs.get("fov", None)
     if fov is not None:
         distance = env_kwargs.get("fov_distance", None)
-        unlimited = distance is None or str(distance).strip().lower() in (
-            "inf",
-            "infinity",
-            ".inf",
-        )
-        depth = "inf" if unlimited else int(distance)
+        depth = "inf" if _is_unlimited(distance) else int(distance)
         tag = f"{getattr(fov, 'value', fov)}-{depth}"
     else:
         agent_view_size = env_kwargs.get("agent_view_size", None)
@@ -27,6 +27,13 @@ def fov_tag(env_kwargs) -> str:
 
     if env_kwargs.get("turn_actions", False):
         tag += "-turn"
+
+    memory = env_kwargs.get("memory", None)
+    if memory is not None:
+        horizon = env_kwargs.get("memory_horizon", None)
+        steps = "inf" if _is_unlimited(horizon) else int(horizon)
+        kind = "stack" if getattr(memory, "value", memory) == "frame_stack" else "mem"
+        tag += f"-{kind}-{steps}"
 
     return tag
 
