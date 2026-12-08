@@ -12,7 +12,7 @@ agents, so the environment calls them without vmap.
 
 import math
 from enum import Enum
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Tuple, Union
 
 import chex
 import jax.numpy as jnp
@@ -74,6 +74,7 @@ def update_last_seen(
     others: chex.Array,
     dynamic: chex.Array,
     horizon: Optional[int],
+    countdown: Optional[Tuple[int, int]] = None,
 ) -> Dict[str, chex.Array]:
     """Advance the last-seen memory by one step.
 
@@ -89,6 +90,10 @@ def update_last_seen(
         dynamic: current layers of everything else that changes during an episode,
             shape (num_agents, height, width, D).
         horizon: steps after which unseen information is forgotten, None for never.
+        countdown: two channels of the dynamic layers, a timer and a flag. If given,
+            a remembered timer keeps running down by one per step while its cell is
+            out of sight, and the flag is set in the step it reaches zero. This lets
+            an agent that knows how long a process takes follow it without watching.
     """
     age = memory["age"]
     age = jnp.where(visible, 0, jnp.where(age >= 0, age + 1, UNKNOWN_AGE))
@@ -98,7 +103,21 @@ def update_last_seen(
     in_sight = visible[..., None]
     known = (age >= 0)[..., None]
 
-    new_dynamic = jnp.where(in_sight, dynamic, jnp.where(known, memory["dynamic"], 0))
+    remembered_dynamic = memory["dynamic"]
+    if countdown is not None:
+        timer_channel, flag_channel = countdown
+        timer = remembered_dynamic[..., timer_channel]
+        flag = remembered_dynamic[..., flag_channel]
+        remembered_dynamic = (
+            remembered_dynamic.at[..., timer_channel]
+            .set(jnp.maximum(timer - 1, 0))
+            .at[..., flag_channel]
+            .set(jnp.where(timer == 1, 1, flag))
+        )
+
+    new_dynamic = jnp.where(
+        in_sight, dynamic, jnp.where(known, remembered_dynamic, 0)
+    )
 
     # An agent is in one place only: once it is seen again, the trace it left where it
     # was seen before is dropped. A trace also goes when its cell is seen empty, which

@@ -119,6 +119,7 @@ class OvercookedV2(MultiAgentEnv):
         turn_actions: bool = False,
         memory: Optional[Union[MemoryType, str]] = None,
         memory_horizon: Optional[Union[int, float, str]] = None,
+        memory_countdown: bool = False,
     ):
         """
         Initializes the OvercookedV2 environment.
@@ -143,6 +144,7 @@ class OvercookedV2(MultiAgentEnv):
             turn_actions (bool): Whether to append the four TurnActions, which change the heading without moving, to the action space.
             memory (Optional[MemoryType]): Memory of earlier observations for an env with a fov, None for an observation of the current step only. Both memories show the fixed layout in full from the first step, so only what changes during an episode has to be seen. With "last_seen" the observation holds what the agent saw most recently in every cell, plus channels for the cells in sight, the cells it knows and the age of that knowledge. With "frame_stack" it holds the agent's observations of the last memory_horizon steps.
             memory_horizon (Optional[int]): Number of steps that information stays available. None, inf or "inf" never forgets and is only possible for "last_seen", 0 keeps nothing beyond the current step.
+            memory_countdown (bool): Whether a remembered pot timer keeps running down while the pot is out of sight and marks the pot as cooked when it reaches zero, as the real timer does. Needs "last_seen" memory.
         """
 
         if isinstance(layout, str):
@@ -232,6 +234,10 @@ class OvercookedV2(MultiAgentEnv):
                 # The observation sums the other agents into one set of layers, which
                 # cannot keep one remembered trace per agent.
                 raise ValueError("last_seen memory supports at most two agents")
+
+        self.memory_countdown = memory_countdown
+        if memory_countdown and self.memory != MemoryType.LAST_SEEN:
+            raise ValueError("memory_countdown needs memory='last_seen'")
 
         # The fov observation always declares its real channel count.
         if (
@@ -813,8 +819,16 @@ class OvercookedV2(MultiAgentEnv):
             previous = (
                 empty_last_seen(visible, others, dynamic) if start else state.memory
             )
+            countdown = None
+            if self.memory_countdown:
+                # The dynamic layers start with the items on the grid (plate, cooked,
+                # one count per ingredient) and the recipe in the same encoding, then
+                # comes the pot timer. Cooking is deterministic: the timer drops by
+                # one per step and the pot's content turns cooked when it hits zero.
+                item_layers = 2 + self.layout.num_ingredients
+                countdown = (2 * item_layers, 1)
             new_memory = update_last_seen(
-                previous, visible, others, dynamic, self.memory_horizon
+                previous, visible, others, dynamic, self.memory_horizon, countdown
             )
         else:
             frame = self._current_frame(state, all_obs)
