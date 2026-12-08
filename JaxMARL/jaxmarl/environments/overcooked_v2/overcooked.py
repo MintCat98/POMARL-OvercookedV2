@@ -92,6 +92,10 @@ class State:
     # width, channels), newest first. None when the env has no memory.
     memory: Optional[Dict[str, chex.Array]] = None
 
+    # Action each agent took in the step that led to this state, shape (num_agents,),
+    # and -1 before the first step. None unless the env observes partner actions.
+    last_actions: Optional[chex.Array] = None
+
 
 class OvercookedV2(MultiAgentEnv):
     """Vanilla Overcooked"""
@@ -120,6 +124,7 @@ class OvercookedV2(MultiAgentEnv):
         memory: Optional[Union[MemoryType, str]] = None,
         memory_horizon: Optional[Union[int, float, str]] = None,
         memory_countdown: bool = False,
+        observe_partner_action: bool = False,
     ):
         """
         Initializes the OvercookedV2 environment.
@@ -144,6 +149,7 @@ class OvercookedV2(MultiAgentEnv):
             turn_actions (bool): Whether to append the four TurnActions, which change the heading without moving, to the action space.
             memory (Optional[MemoryType]): Memory of earlier observations for an env with a fov, None for an observation of the current step only. Both memories show the fixed layout in full from the first step, so only what changes during an episode has to be seen. With "last_seen" the observation holds what the agent saw most recently in every cell, plus channels for the cells in sight, the cells it knows and the age of that knowledge. With "frame_stack" it holds the agent's observations of the last memory_horizon steps.
             memory_horizon (Optional[int]): Number of steps that information stays available. None, inf or "inf" never forgets and is only possible for "last_seen", 0 keeps nothing beyond the current step.
+            observe_partner_action (bool): Whether an agent that sees another agent also sees the action it took in the previous step, as one channel per action at that agent's cell. Needs a fov. A memory keeps the action together with the rest of what was seen of that agent.
             memory_countdown (bool): Whether a remembered pot timer keeps running down while the pot is out of sight and marks the pot as cooked when it reaches zero, as the real timer does. Needs "last_seen" memory.
         """
 
@@ -235,6 +241,10 @@ class OvercookedV2(MultiAgentEnv):
                 # cannot keep one remembered trace per agent.
                 raise ValueError("last_seen memory supports at most two agents")
 
+        self.observe_partner_action = observe_partner_action
+        if observe_partner_action and self.fov is None:
+            raise ValueError("observe_partner_action needs a fov, such as fov='cone'")
+
         self.memory_countdown = memory_countdown
         if memory_countdown and self.memory != MemoryType.LAST_SEEN:
             raise ValueError("memory_countdown needs memory='last_seen'")
@@ -299,6 +309,8 @@ class OvercookedV2(MultiAgentEnv):
         state, reward, shaped_rewards = self.step_agents(key, state, acts)
 
         state = state.replace(time=state.time + 1)
+        if self.observe_partner_action:
+            state = state.replace(last_actions=acts.astype(jnp.int32))
 
         done = self.is_terminal(state)
         state = state.replace(terminal=done)
@@ -399,10 +411,20 @@ class OvercookedV2(MultiAgentEnv):
         elif self.random_agent_positions:
             state = self._randomize_agent_positions(state, key_randomize)
 
+        state = self._clear_last_actions(state)
         state = self.init_memory(state)
         obs = self.get_obs(state)
 
         return lax.stop_gradient(obs), lax.stop_gradient(state)
+
+    def _clear_last_actions(self, state: State) -> State:
+        """Mark that no agent has acted yet in this episode."""
+        if not self.observe_partner_action:
+            return state
+
+        return state.replace(
+            last_actions=jnp.full((self.num_agents,), -1, dtype=jnp.int32)
+        )
 
     @partial(jax.jit, static_argnums=(0,))
     def reset_from_state(
@@ -428,6 +450,7 @@ class OvercookedV2(MultiAgentEnv):
         )
 
         # The given state may come from an env without memory or from mid-episode.
+        state = self._clear_last_actions(state)
         state = self.init_memory(state)
         obs = self.get_obs(state)
 
@@ -630,27 +653,69 @@ class OvercookedV2(MultiAgentEnv):
 
         return agent_layers + static_layers + item_layers + extra_layers
 
-    def _obs_block_sizes(self) -> Tuple[int, int, int]:
-        """Channel counts of the blocks of the default observation: the layers of one
-        agent (used twice, for the observer and for the others), the fixed layout, and
-        everything else that changes during an episode."""
+    def _obs_block_sizes(self) -> Tuple[int, int, int, int]:
+        """Channel counts of the four blocks of the base observation: the observer's
+        own layers, the other agents' layers, the fixed layout, and everything else
+        that changes during an episode."""
         num_ingredients = self.layout.num_ingredients
 
-        agent_layers = 1 + 4 + 2 + num_ingredients
+        own_layers = 1 + 4 + 2 + num_ingredients
+        # The other agents have the same layers, plus their last action if observed.
+        others_layers = own_layers + (
+            len(self.action_set) if self.observe_partner_action else 0
+        )
         static_layers = 6 + int(self.has_opaque_wall) + num_ingredients
-        dynamic_layers = (
-            self._num_default_obs_layers() - 2 * agent_layers - static_layers
+        dynamic_layers = self._num_default_obs_layers() - 2 * own_layers - static_layers
+
+        return own_layers, others_layers, static_layers, dynamic_layers
+
+    def _num_base_obs_layers(self) -> int:
+        """Number of channels of the base observation, see _base_obs."""
+        return sum(self._obs_block_sizes())
+
+    def _base_obs(
+        self, state: State, default_obs: Optional[chex.Array] = None
+    ) -> chex.Array:
+        """The unmasked observation that a fov and a memory work on: the default
+        observation of the full grid, with the other agents' last actions added to
+        their layers if the env observes them. Shape (num_agents, height, width, C).
+
+        Pass the default observation if it has been computed already."""
+        all_obs = self.get_obs_default(state) if default_obs is None else default_obs
+        if not self.observe_partner_action:
+            return all_obs
+
+        num_actions = len(self.action_set)
+        agents = state.agents
+        # One layer per action at each agent's own cell, all zero before its first step.
+        own_action = jax.nn.one_hot(state.last_actions, num_actions, dtype=all_obs.dtype)
+        per_agent = (
+            jnp.zeros(
+                (self.num_agents, self.height, self.width, num_actions),
+                dtype=all_obs.dtype,
+            )
+            .at[jnp.arange(self.num_agents), agents.pos.y, agents.pos.x]
+            .set(own_action)
+        )
+        # Each observer gets the actions of everyone but itself.
+        other_actions = jnp.sum(per_agent, axis=0) - per_agent
+
+        split = 2 * self._obs_block_sizes()[0]
+        return jnp.concatenate(
+            [all_obs[..., :split], other_actions, all_obs[..., split:]], axis=-1
         )
 
-        return agent_layers, static_layers, dynamic_layers
-
-    def _split_default_obs(self, all_obs: chex.Array) -> Tuple[chex.Array, ...]:
-        """Split the default observation along its channels into the observer's own
+    def _split_obs_blocks(self, base_obs: chex.Array) -> Tuple[chex.Array, ...]:
+        """Split the base observation along its channels into the observer's own
         layers, the other agents' layers, the fixed layout and the dynamic rest."""
-        agent_layers, static_layers, _ = self._obs_block_sizes()
-        bounds = [agent_layers, 2 * agent_layers, 2 * agent_layers + static_layers]
+        own_layers, others_layers, static_layers, _ = self._obs_block_sizes()
+        bounds = [
+            own_layers,
+            own_layers + others_layers,
+            own_layers + others_layers + static_layers,
+        ]
 
-        return tuple(jnp.split(all_obs, bounds, axis=-1))
+        return tuple(jnp.split(base_obs, bounds, axis=-1))
 
     def _get_obs_shape(self) -> Tuple[int]:
         if self.agent_view_size:
@@ -666,19 +731,19 @@ class OvercookedV2(MultiAgentEnv):
                 case ObservationType.DEFAULT:
                     if self.memory == MemoryType.LAST_SEEN:
                         # Channels for the cells in sight, the known cells and the age.
-                        num_layers = self._num_default_obs_layers() + 3
+                        num_layers = self._num_base_obs_layers() + 3
                     elif self.memory == MemoryType.FRAME_STACK:
                         # The current frame in full, then per earlier step the other
                         # agents, the dynamic layers and the cells that were in sight.
-                        agent_layers, _, dynamic_layers = self._obs_block_sizes()
+                        _, others_layers, _, dynamic_layers = self._obs_block_sizes()
                         num_layers = (
-                            self._num_default_obs_layers()
+                            self._num_base_obs_layers()
                             + 1
-                            + self.memory_horizon * (agent_layers + dynamic_layers + 1)
+                            + self.memory_horizon * (others_layers + dynamic_layers + 1)
                         )
                     elif self.fov is not None:
                         # One more channel marks the cells in sight.
-                        num_layers = self._num_default_obs_layers() + 1
+                        num_layers = self._num_base_obs_layers() + 1
                     elif self.fix_obs_channels:
                         num_layers = self._num_default_obs_layers()
                     else:
@@ -760,6 +825,9 @@ class OvercookedV2(MultiAgentEnv):
         if self.agent_view_size is not None:
             all_obs = jax.vmap(_mask_obs)(all_obs, state.agents)
 
+        if self.fov is not None:
+            all_obs = self._base_obs(state, all_obs)
+
         if self.memory is not None:
             all_obs = self._get_memory_obs(state, all_obs)
         elif self.fov is not None:
@@ -786,7 +854,7 @@ class OvercookedV2(MultiAgentEnv):
         """What an agent takes in at this step beyond its own state and the fixed
         layout: the other agents and the dynamic layers where it sees them, and the
         cells in sight. Shape (num_agents, height, width, P)."""
-        _, others, _, dynamic = self._split_default_obs(all_obs)
+        _, others, _, dynamic = self._split_obs_blocks(all_obs)
         visible = self.get_fov_mask(state)[..., None]
 
         return jnp.concatenate(
@@ -811,10 +879,10 @@ class OvercookedV2(MultiAgentEnv):
         if self.memory is None:
             return state
 
-        all_obs = self.get_obs_default(state)
+        all_obs = self._base_obs(state)
 
         if self.memory == MemoryType.LAST_SEEN:
-            _, others, _, dynamic = self._split_default_obs(all_obs)
+            _, others, _, dynamic = self._split_obs_blocks(all_obs)
             visible = self.get_fov_mask(state)
             previous = (
                 empty_last_seen(visible, others, dynamic) if start else state.memory
@@ -842,14 +910,14 @@ class OvercookedV2(MultiAgentEnv):
         return state.replace(memory=new_memory)
 
     def _get_memory_obs(self, state: State, all_obs: chex.Array) -> chex.Array:
-        """Observation of an env with memory, built from the default observation of
-        the full grid and from state.memory.
+        """Observation of an env with memory, built from the base observation of the
+        full grid and from state.memory.
 
         The observer's own layers and the fixed layout are always current. Last-seen
         memory fills the other agents' and the dynamic layers from memory and appends
         the cells in sight, the known cells and the age feature. A frame stack shows
         those layers for the current step and appends the earlier frames."""
-        own, others, static, dynamic = self._split_default_obs(all_obs)
+        own, others, static, dynamic = self._split_obs_blocks(all_obs)
         visible = self.get_fov_mask(state)[..., None]
 
         if self.memory == MemoryType.LAST_SEEN:
