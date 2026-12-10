@@ -28,7 +28,9 @@ jax.config.update("jax_debug_nans", True)
 
 
 def single_run_with_viz(config):
-    config = OmegaConf.to_container(config)
+    # Resolve interpolations, so that a value such as a run prefix built from other
+    # keys reaches the run directory and the stored config as text.
+    config = OmegaConf.to_container(config, resolve=True)
     num_checkpoints = config["NUM_CHECKPOINTS"]
     model_name = config["model"]["TYPE"]
     layout_name = config["env"]["ENV_KWARGS"]["layout"]
