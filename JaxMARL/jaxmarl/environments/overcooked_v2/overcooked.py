@@ -125,6 +125,7 @@ class OvercookedV2(MultiAgentEnv):
         memory_horizon: Optional[Union[int, float, str]] = None,
         memory_countdown: bool = False,
         observe_partner_action: bool = False,
+        constant_memory_channels: bool = False,
     ):
         """
         Initializes the OvercookedV2 environment.
@@ -150,6 +151,7 @@ class OvercookedV2(MultiAgentEnv):
             memory (Optional[MemoryType]): Memory of earlier observations for an env with a fov, None for an observation of the current step only. Both memories show the fixed layout in full from the first step, so only what changes during an episode has to be seen. With "last_seen" the observation holds what the agent saw most recently in every cell, plus channels for the cells in sight, the cells it knows and the age of that knowledge. With "frame_stack" it holds the agent's observations of the last memory_horizon steps.
             memory_horizon (Optional[int]): Number of steps that information stays available. None, inf or "inf" never forgets and is only possible for "last_seen", 0 keeps nothing beyond the current step.
             observe_partner_action (bool): Whether an agent that sees another agent also sees the action it took in the previous step, as one channel per action at that agent's cell. Needs a fov. A memory keeps the action together with the rest of what was seen of that agent.
+            constant_memory_channels (bool): Whether the full view appends the three channels that "last_seen" memory adds, with the constant values of an agent that sees every cell: in sight 1, known 1 and age 0. The observation then has the channels of the "last_seen" observation in the same order and as float32, so that a full-view baseline differs from it in content only. Needs fix_obs_channels and neither a fov nor agent_view_size.
             memory_countdown (bool): Whether a remembered pot timer keeps running down while the pot is out of sight and marks the pot as cooked when it reaches zero, as the real timer does. Needs "last_seen" memory.
         """
 
@@ -249,6 +251,20 @@ class OvercookedV2(MultiAgentEnv):
         if memory_countdown and self.memory != MemoryType.LAST_SEEN:
             raise ValueError("memory_countdown needs memory='last_seen'")
 
+        self.constant_memory_channels = constant_memory_channels
+        if constant_memory_channels:
+            if self.fov is not None or agent_view_size is not None:
+                raise ValueError(
+                    "constant_memory_channels is for the full view, without a fov or "
+                    "agent_view_size"
+                )
+            if not fix_obs_channels:
+                raise ValueError("constant_memory_channels needs fix_obs_channels=True")
+            if any(obs_type != ObservationType.DEFAULT for obs_type in obs_types):
+                raise ValueError(
+                    "constant_memory_channels needs the default observation type for all agents"
+                )
+
         # The fov observation always declares its real channel count.
         if (
             self.has_opaque_wall
@@ -306,7 +322,7 @@ class OvercookedV2(MultiAgentEnv):
             indices=jnp.array([actions[f"agent_{i}"] for i in range(self.num_agents)])
         )
 
-        state, reward, shaped_rewards = self.step_agents(key, state, acts)
+        state, reward, shaped_rewards, deliveries = self.step_agents(key, state, acts)
 
         state = state.replace(time=state.time + 1)
         if self.observe_partner_action:
@@ -332,7 +348,14 @@ class OvercookedV2(MultiAgentEnv):
             lax.stop_gradient(state),
             rewards,
             dones,
-            {"shaped_reward": shaped_rewards},
+            {
+                "shaped_reward": shaped_rewards,
+                # Deliveries each agent made in this step, shape (num_agents,). The
+                # reward alone cannot tell them apart, since a correct and a wrong
+                # delivery in one step cancel out.
+                "correct_delivery": deliveries["correct"],
+                "incorrect_delivery": deliveries["incorrect"],
+            },
         )
 
     @partial(jax.jit, static_argnums=(0,))
@@ -744,6 +767,9 @@ class OvercookedV2(MultiAgentEnv):
                     elif self.fov is not None:
                         # One more channel marks the cells in sight.
                         num_layers = self._num_base_obs_layers() + 1
+                    elif self.constant_memory_channels:
+                        # The in-sight, known and age channels of last-seen memory.
+                        num_layers = self._num_default_obs_layers() + 3
                     elif self.fix_obs_channels:
                         num_layers = self._num_default_obs_layers()
                     else:
@@ -827,6 +853,14 @@ class OvercookedV2(MultiAgentEnv):
 
         if self.fov is not None:
             all_obs = self._base_obs(state, all_obs)
+
+        if self.constant_memory_channels:
+            # What last-seen memory reports to an agent that sees every cell: all in
+            # sight, all known and nothing aged. Same channel order and dtype as there.
+            all_obs = all_obs.astype(jnp.float32)
+            ones = jnp.ones((*all_obs.shape[:-1], 2), dtype=jnp.float32)
+            zeros = jnp.zeros((*all_obs.shape[:-1], 1), dtype=jnp.float32)
+            all_obs = jnp.concatenate([all_obs, ones, zeros], axis=-1)
 
         if self.memory is not None:
             all_obs = self._get_memory_obs(state, all_obs)
@@ -1383,7 +1417,7 @@ class OvercookedV2(MultiAgentEnv):
         key: chex.PRNGKey,
         state: State,
         actions: chex.Array,
-    ) -> Tuple[State, float]:
+    ) -> Tuple[State, float, chex.Array, Dict[str, chex.Array]]:
         grid = state.grid
 
         # print("actions: ", actions)
@@ -1479,6 +1513,7 @@ class OvercookedV2(MultiAgentEnv):
                     new_correct_delivery,
                     interact_reward,
                     shaped_reward,
+                    delivery,
                 ) = self.process_interact(
                     grid, agent, new_agents.inventory, state.recipe
                 )
@@ -1488,17 +1523,23 @@ class OvercookedV2(MultiAgentEnv):
                     correct_delivery | new_correct_delivery,
                     reward + interact_reward,
                 )
-                return carry, (new_agent, shaped_reward)
+                events = (new_correct_delivery, delivery & ~new_correct_delivery)
+                return carry, (new_agent, shaped_reward, events)
 
             return jax.lax.cond(
-                is_interact, _interact, lambda c, a: (c, (a, 0.0)), carry, agent
+                is_interact,
+                _interact,
+                lambda c, a: (c, (a, 0.0, (False, False))),
+                carry,
+                agent,
             )
 
         carry = (grid, False, 0.0)
         xs = (new_agents, actions)
-        (new_grid, new_correct_delivery, reward), (new_agents, shaped_rewards) = (
-            jax.lax.scan(_interact_wrapper, carry, xs)
-        )
+        (
+            (new_grid, new_correct_delivery, reward),
+            (new_agents, shaped_rewards, (correct_deliveries, incorrect_deliveries)),
+        ) = jax.lax.scan(_interact_wrapper, carry, xs)
 
         # Update extra info:
         def _timestep_wrapper(cell):
@@ -1564,6 +1605,10 @@ class OvercookedV2(MultiAgentEnv):
             ),
             reward,
             shaped_rewards,
+            {
+                "correct": correct_deliveries.astype(jnp.float32),
+                "incorrect": incorrect_deliveries.astype(jnp.float32),
+            },
         )
 
     def process_interact(
@@ -1746,7 +1791,14 @@ class OvercookedV2(MultiAgentEnv):
         )
 
         correct_delivery = successful_delivery & is_correct_recipe
-        return new_grid, new_agent, correct_delivery, reward, shaped_reward
+        return (
+            new_grid,
+            new_agent,
+            correct_delivery,
+            reward,
+            shaped_reward,
+            successful_delivery,
+        )
 
     def is_terminal(self, state: State) -> bool:
         """Check whether state is terminal."""
