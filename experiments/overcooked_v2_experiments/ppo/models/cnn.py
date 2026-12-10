@@ -36,7 +36,17 @@ class ActorCriticCNN(ActorCriticBase):
 
         # embedding = nn.LayerNorm()(embedding)
 
-        embed_model = CNNSimple(
+        # "simple" is the original encoder of this model. "cnn" is the encoder of
+        # the recurrent model, for comparing the two models on the same encoder.
+        encoder = self.config.get("ENCODER", "simple")
+        if encoder == "simple":
+            encoder_cls = CNNSimple
+        elif encoder == "cnn":
+            encoder_cls = CNN
+        else:
+            raise ValueError(f"Unknown ENCODER: {encoder!r}")
+
+        embed_model = encoder_cls(
             output_size=self.config["FC_DIM_SIZE"],  # * 2,
             activation=activation,
         )
