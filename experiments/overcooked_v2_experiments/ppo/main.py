@@ -13,6 +13,11 @@ from overcooked_v2_experiments.ppo.state_sample_run import state_sample_run
 from overcooked_v2_experiments.ppo.run import single_run
 from overcooked_v2_experiments.ppo.tune import tune
 from overcooked_v2_experiments.ppo.utils.utils import fov_tag, get_run_base_dir
+from overcooked_v2_experiments.ppo.utils.manifest import (
+    finish_run_manifest,
+    save_training_metrics,
+    write_run_manifest,
+)
 from overcooked_v2_experiments.ppo.utils.visualize_ppo import visualize_ppo_policy
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,9 +49,14 @@ def single_run_with_viz(config):
     ) as run:
         run_id = run.id
         run_base_dir = get_run_base_dir(run_id, config)
+        # Written before training, so that a run that fails is still identified.
+        write_run_manifest(config, run_base_dir)
         config["RUN_BASE_DIR"] = run_base_dir
 
         out = single_run(config)
+
+    save_training_metrics(out["metrics"], run_base_dir)
+    finish_run_manifest(run_base_dir)
 
     if config["NUM_CHECKPOINTS"] > 0:
         checkpoints = out["runner_state"][1]
