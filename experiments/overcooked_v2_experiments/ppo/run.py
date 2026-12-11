@@ -126,8 +126,15 @@ def single_run(config):
         # for runs that do not fit in memory together. The keys are the same either way.
         seed_chunks = config.get("SEED_CHUNKS", 1)
         if seed_chunks > 1:
-            out = scanned_mini_batch_map(train_jit, seed_chunks)(
-                rngs, **train_extra_args
+            # A Python loop, because scanned_mini_batch_map maps every run at once
+            # when the number of chunks equals the number of runs.
+            assert not train_extra_args, "SEED_CHUNKS does not support a population"
+            chunk_outs = [
+                jax.device_get(jax.vmap(train_jit)(chunk))
+                for chunk in jnp.split(rngs, seed_chunks)
+            ]
+            out = jax.tree_util.tree_map(
+                lambda *xs: jnp.concatenate(xs), *chunk_outs
             )
         else:
             out = mini_batch_pmap(train_jit, num_devices)(rngs, **train_extra_args)
