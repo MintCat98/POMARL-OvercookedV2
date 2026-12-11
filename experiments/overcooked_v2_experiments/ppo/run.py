@@ -122,7 +122,15 @@ def single_run(config):
             print("Using BC policy", bc_policy)
             train_extra_args["population"] = bc_policy
 
-        out = mini_batch_pmap(train_jit, num_devices)(rngs, **train_extra_args)
+        # SEED_CHUNKS trains the runs in that many sequential chunks on one device,
+        # for runs that do not fit in memory together. The keys are the same either way.
+        seed_chunks = config.get("SEED_CHUNKS", 1)
+        if seed_chunks > 1:
+            out = scanned_mini_batch_map(train_jit, seed_chunks)(
+                rngs, **train_extra_args
+            )
+        else:
+            out = mini_batch_pmap(train_jit, num_devices)(rngs, **train_extra_args)
         # out = scanned_mini_batch_map(train_jit, 4, use_pmap=True)(
         #     rngs, **train_extra_args
         # )
